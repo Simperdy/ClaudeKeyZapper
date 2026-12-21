@@ -129,6 +129,10 @@ sign-in. *As in the profile* returns to the profile's own models.
 The choice is saved with the project assignment and survives *Apply again*, profile edits and backups; assigning the project to
 another profile clears it. Subscription profiles have no tenants.
 
+The default profile for all other folders (*Claude settings*) offers the same **Tenant** selection; its models go into
+`~/.claude/settings.json`. A project on *As in the profile* whose profile has no models of its own writes no model settings, so
+Claude Code takes the default profile's models there too.
+
 ## Claude subscription profiles
 
 A profile of type *Claude subscription* has no endpoint and no key: assigned projects use the Claude account Claude Code is

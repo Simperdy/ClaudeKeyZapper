@@ -157,6 +157,7 @@ function navigate(next) {
   try { localStorage.setItem('page', next); } catch { /* storage unavailable */ }
   if (next === 'settings') {
     settingsSelection = null;
+    settingsTenant = null;
     call('refresh_all');
   }
   if (next === 'tools') {
@@ -779,16 +780,23 @@ async function deleteProfile(profile, bindings) {
 
 // MARK: Claude settings and backup pages
 
-/** Default profile chosen on the settings page but not applied yet; null = take the stored one. */
+/** Default profile and its tenant chosen on the settings page but not applied yet; null = take the stored one. */
 let settingsSelection = null;
+let settingsTenant = null;
 
 function settingsPage() {
   if (settingsSelection === null) settingsSelection = view.globalProfileId ?? '';
+  if (settingsTenant === null) settingsTenant = settingsSelection === (view.globalProfileId ?? '') ? view.globalTenant ?? '' : '';
   const selected = settingsSelection;
+  const tenant = settingsTenant;
+  // Like a project (see projectRow): an SSO default profile with several tenants takes the models of one of them.
+  const profile = view.profiles.find((p) => p.id === selected);
+  const tenants = [...(profile?.tenants ?? []), ...(tenant && !profile?.tenants?.includes(tenant) ? [tenant] : [])];
   const findings = view.globalFindings;
   const needsRepair = findings.some((f) => f.severity === 'error' || f.id.startsWith('plaintext-'));
   const health = view.globalHealth;
-  const unchanged = (selected || null) === (view.globalProfileId ?? null) && health?.state === 'active';
+  const unchanged = (selected || null) === (view.globalProfileId ?? null) && (tenant || null) === (view.globalTenant ?? null)
+    && health?.state === 'active';
   const healthText = !health ? null : {
     active: t('Standardprofil ist aktiv.'),
     notApplied: t('Standardprofil fehlt in der Datei – „Übernehmen“ wählen.'),
@@ -810,13 +818,17 @@ function settingsPage() {
       h('div', { class: 'section-note' }, t('„Reparieren“ macht die Datei gültig, entfernt Klartext-Keys und wandelt Werte in „env“ in Text um. Vorher legt KeyZapper eine Sicherung settings.json.keyzapper-<Zeit>.bak an.'))),
     h('section', { class: 'card' },
       h('h2', null, t('Standardprofil für alle übrigen Ordner')),
-      field(t('Standardprofil'), h('select', { onchange: (e) => { settingsSelection = e.target.value; renderMain(); } },
+      field(t('Standardprofil'), h('select', { onchange: (e) => { settingsSelection = e.target.value; settingsTenant = ''; renderMain(); } },
         h('option', { value: '', selected: !selected }, t('Keins')),
         view.profiles.map((p) => h('option', { value: p.id, selected: p.id === selected }, profileLabel(p)))), 'c-profile'),
+      profile?.sso && (tenants.length >= 2 || tenant) && field(t('Tenant'), h('select', {
+        title: t('Modelle eines Tenants für alle übrigen Ordner wählen'), onchange: (e) => { settingsTenant = e.target.value; renderMain(); },
+      }, h('option', { value: '', selected: !tenant }, t('Wie im Profil')),
+      tenants.map((name) => h('option', { value: name, selected: name === tenant }, name))), 'c-tenant'),
       healthText && h('div', { class: `finding ${health.state === 'active' ? 'green' : 'orange'}` },
         icon(health.state === 'active' ? 'check' : 'warning'), healthText),
       h('div', { class: 'line' }, h('span', { class: 'spacer' }),
-        button(t('Übernehmen'), async () => { if (!selected || await ensureLogin(selected)) call('set_global_profile', { profileId: selected || null }); },
+        button(t('Übernehmen'), async () => { if (!selected || await ensureLogin(selected)) call('set_global_profile', { profileId: selected || null, tenant: tenant || null }); },
           { disabled: unchanged || (!selected && !view.globalProfileId) || view.disabled })),
       h('div', { class: 'section-note' }, t('Trägt das Profil in ~/.claude/settings.json ein. Claude Code nutzt es in allen Ordnern ohne eigene Zuordnung, statt auf einen Klartext-Key oder die normale Anmeldung zurückzufallen. Zugeordnete Projekte behalten ihr eigenes Profil.'))),
   ];

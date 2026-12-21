@@ -130,6 +130,10 @@ gewählten Tenant auf. *Wie im Profil* kehrt zu den eigenen Modellen des Profils
 Die Wahl wird mit der Projektzuordnung gespeichert und überlebt *Erneut anwenden*, Profiländerungen und Backups; wird das Projekt
 einem anderen Profil zugeordnet, entfällt sie. Claude-Abo-Profile haben keine Tenants.
 
+Das Standardprofil für alle übrigen Ordner (*Claude-Einstellungen*) bietet dieselbe Auswahl **Tenant**; seine Modelle landen in
+`~/.claude/settings.json`. Ein Projekt auf *Wie im Profil*, dessen Profil keine eigenen Modelle hat, schreibt keine
+Modelleinstellungen, Claude Code nutzt dort also ebenfalls die Modelle des Standardprofils.
+
 ## Claude-Abo-Profile
 
 Ein Profil vom Typ *Claude-Abo* hat weder Endpunkt noch Key: Zugeordnete Projekte nutzen das Claude-Konto, mit dem Claude
