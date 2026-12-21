@@ -299,13 +299,14 @@ impl SettingsBinder {
 
     /// Writes the profile into the user settings so folders without their own assignment use it too. Existing
     /// values for the same keys (e.g. a plaintext key) are replaced on purpose; `backup_user_settings()` keeps them.
-    pub fn apply_global(&self, profile: &Profile, previous: Option<&WorkspaceBinding>) -> Result<ApplyResult> {
+    /// `selection` is the tenant model set of the default profile (None = as in the profile), like in `apply`.
+    pub fn apply_global(&self, profile: &Profile, previous: Option<&WorkspaceBinding>, selection: Option<&ModelSelection>) -> Result<ApplyResult> {
         let managed = self.managed_conflicts();
         let blocking: Vec<_> = managed.iter().filter(|c| c.blocking).cloned().collect();
         if !blocking.is_empty() {
             return Err(Error::SettingsConflicts(blocking));
         }
-        let desired = self.desired_values(profile, false, None);
+        let desired = self.desired_values(profile, false, selection);
         let previous_values = previous.map(|p| p.managed_values.clone()).unwrap_or_default();
         let marketplaces = self.desired_marketplaces("", profile);
         let previous_marketplaces = previous.map(|p| p.marketplaces.clone()).unwrap_or_default();
@@ -325,6 +326,7 @@ impl SettingsBinder {
         }
         binding.managed_values = desired;
         binding.marketplaces = marketplaces;
+        binding.models = selection.cloned();
         Ok(ApplyResult { binding, changed, warnings: managed })
     }
 
@@ -345,8 +347,7 @@ impl SettingsBinder {
             return BindingHealth::NotApplied;
         }
         let Ok(Some(settings)) = read_json(&self.user_settings_path) else { return BindingHealth::NotApplied };
-        let _ = binding;
-        health(&settings, &self.desired_values(profile, false, None))
+        health(&settings, &self.desired_values(profile, false, binding.models.as_ref()))
     }
 
     /// Copies the user settings to `settings.json.keyzapper-<timestamp>.bak` before KeyZapper changes them.

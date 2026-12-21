@@ -255,6 +255,34 @@ fn managed_settings_and_provider_switches_block() {
 }
 
 #[test]
+fn global_profile_uses_the_models_of_a_tenant() {
+    let user = format!("{}/settings.json", temp_dir("home"));
+    let b = SettingsBinder { user_settings_path: user.clone(), ..binder() };
+    let mut sso = other();
+    sso.auth_type = AuthType::Oidc;
+    let selection = ModelSelection { tenant: "team-a".into(), sonnet_model: Some("team-a/sonnet".into()), ..Default::default() };
+
+    let global = b.apply_global(&sso, None, Some(&selection)).unwrap();
+    assert_eq!(read(&user)["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"], "team-a/sonnet");
+    assert_eq!(global.binding.models.as_ref(), Some(&selection));
+    assert_eq!(b.inspect_global(&global.binding, &sso), BindingHealth::Active);
+
+    // Re-applying with the stored selection keeps it.
+    let again = b.apply_global(&sso, Some(&global.binding), global.binding.models.as_ref()).unwrap();
+    assert_eq!(again.binding.models.as_ref(), Some(&selection));
+
+    // Back to the profile's own models: the tenant model is removed.
+    let plain = b.apply_global(&sso, Some(&again.binding), None).unwrap();
+    assert!(read(&user)["env"].get("ANTHROPIC_DEFAULT_SONNET_MODEL").is_none());
+    assert!(plain.binding.models.is_none());
+
+    // Removing the default profile removes the tenant models too.
+    let with_tenant = b.apply_global(&sso, Some(&plain.binding), Some(&selection)).unwrap();
+    b.revert_global(&with_tenant.binding).unwrap();
+    assert!(read(&user).get("env").and_then(|e| e.get("ANTHROPIC_DEFAULT_SONNET_MODEL")).is_none());
+}
+
+#[test]
 fn global_profile_is_written_reverted_and_repair_removes_plaintext_keys() {
     let user = format!("{}/settings.json", temp_dir("home"));
     std::fs::write(&user, r#"{"model": "opus", "env": {"ANTHROPIC_API_KEY": "sk-plain", "DEBUG": 1, }, }"#).unwrap();
@@ -266,7 +294,7 @@ fn global_profile_is_written_reverted_and_repair_removes_plaintext_keys() {
     assert_eq!(repaired["env"]["DEBUG"], "1");
     assert!(repaired["$schema"].is_string());
 
-    let global = b.apply_global(&sample(), None).unwrap();
+    let global = b.apply_global(&sample(), None, None).unwrap();
     assert_eq!(b.inspect_global(&global.binding, &sample()), BindingHealth::Active);
     assert!(b.revert_global(&global.binding).unwrap().is_empty());
     let after = read(&user);
