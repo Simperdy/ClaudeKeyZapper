@@ -909,7 +909,7 @@ impl Model {
         models.and_then(|models| selection_for_tenant(models, &stored.tenant, profile)).or_else(|| Some(stored.clone()))
     }
 
-    /// Writes again the projects of `profile_id` whose tenant models no longer follow the profile, once the gateway's model
+    /// Writes again the projects (and the default profile) of `profile_id` whose tenant models no longer follow the profile, once the gateway's model
     /// list is loaded (after a profile change, or at start after IT changed a managed profile).
     pub fn follow_tenants(&mut self, profile_id: &str) {
         let Some(profile) = self.profile(profile_id) else { return };
@@ -920,6 +920,11 @@ impl Model {
         for binding in self.state.bindings.clone().iter().filter(|b| b.profile_id == profile_id && b.models.is_some()) {
             if self.tenant_selection(&profile, binding.models.as_ref()) != binding.models && Path::new(&binding.path).is_dir() {
                 self.apply(&profile, &binding.path, Some(binding), None);
+            }
+        }
+        if let Some(global) = self.state.global_binding.clone().filter(|g| g.profile_id == profile_id && g.models.is_some()) {
+            if self.tenant_selection(&profile, global.models.as_ref()) != global.models {
+                self.apply_global(&profile, Some(&global));
             }
         }
         self.notice = notice;
@@ -2494,6 +2499,57 @@ mod tests {
         // Switched on, it stays on for a stable version too.
         model.set_beta_updates(true);
         assert!(load("1.5.0").beta_updates());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_default_profiles_tenant_follows_the_profiles_models_once_the_list_is_loaded() {
+        let root = std::env::temp_dir().join(format!("kz-global-follow-{}", new_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut model = model_with_binder(&root);
+        let mut profile = sso_profile("Company");
+        profile.sonnet_model = Some("claude-sonnet-5".into());
+        assert!(model.save_profile(profile.clone(), None));
+        let models: Vec<String> = ["team-a/claude-sonnet-5", "team-a/claude-sonnet-5-5", "team-b/claude-sonnet-5"].map(String::from).to_vec();
+        model.gateway_models.insert(profile.id.clone(), models.clone());
+        model.error = None; // the test binary has no helper next to it
+        model.set_global_profile(Some(profile.id.clone()), Some("team-a".into()));
+        let user_settings = || std::fs::read_to_string(root.join("user-settings.json")).unwrap();
+        assert!(user_settings().contains("\"team-a/claude-sonnet-5\""), "{}", user_settings());
+
+        // IT moves the profile to a newer Sonnet while the gateway's list is not loaded yet: the stored models stay.
+        model.gateway_models.remove(&profile.id);
+        profile.sonnet_model = Some("claude-sonnet-5-5".into());
+        assert!(model.save_profile(profile.clone(), None));
+        assert!(user_settings().contains("\"team-a/claude-sonnet-5\""));
+        // Once the list is loaded, the default profile follows within its tenant, like a project.
+        model.gateway_models.insert(profile.id.clone(), models);
+        model.follow_tenants(&profile.id);
+        assert!(user_settings().contains("\"team-a/claude-sonnet-5-5\""), "{}", user_settings());
+        assert_eq!(model.view().global_tenant.as_deref(), Some("team-a"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn another_default_profile_does_not_take_over_the_tenant() {
+        let root = std::env::temp_dir().join(format!("kz-global-switch-{}", new_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut model = model_with_binder(&root);
+        let (first, second) = (sso_profile("First"), sso_profile("Second"));
+        assert!(model.save_profile(first.clone(), None) && model.save_profile(second.clone(), None));
+        let models: Vec<String> = ["team-a/claude-sonnet-5-5", "team-b/claude-sonnet-5-5"].map(String::from).to_vec();
+        model.gateway_models.insert(first.id.clone(), models.clone());
+        model.gateway_models.insert(second.id.clone(), models);
+        model.error = None; // the test binary has no helper next to it
+        model.set_global_profile(Some(first.id.clone()), Some("team-a".into()));
+        assert_eq!(model.view().global_tenant.as_deref(), Some("team-a"));
+
+        model.set_global_profile(Some(second.id.clone()), None);
+        assert_eq!(model.view().global_tenant, None);
+        // Written again for the new profile (e.g. after editing it), it still takes no tenant from the old one.
+        assert!(model.save_profile(second.clone(), None));
+        assert_eq!(model.view().global_tenant, None);
+        assert!(!std::fs::read_to_string(root.join("user-settings.json")).unwrap().contains("team-a/"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
