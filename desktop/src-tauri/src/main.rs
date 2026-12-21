@@ -774,8 +774,8 @@ fn open_vscode_setting(app: AppHandle) {
 }
 
 #[tauri::command]
-async fn set_global_profile(app: AppHandle, profile_id: Option<String>) -> View {
-    act(app, move |m| m.set_global_profile(profile_id)).await
+async fn set_global_profile(app: AppHandle, profile_id: Option<String>, tenant: Option<String>) -> View {
+    act(app, move |m| m.set_global_profile(profile_id, tenant)).await
 }
 
 #[tauri::command]

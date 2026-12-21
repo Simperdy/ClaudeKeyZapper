@@ -1494,18 +1494,36 @@ impl Model {
     // MARK: ~/.claude/settings.json (default profile, repair) and deactivation
 
     /// Sets (or with None removes) the default profile in `~/.claude/settings.json` for folders without assignment.
-    pub fn set_global_profile(&mut self, profile_id: Option<String>) {
+    /// `tenant` gives it the models of one tenant of an SSO profile's gateway (None = the profile's own models), like
+    /// `set_binding_tenant` does for a project.
+    pub fn set_global_profile(&mut self, profile_id: Option<String>, tenant: Option<String>) {
         let Some(binder) = self.binder.clone() else { return };
         if self.is_disabled() {
             self.error = Some(l!("KeyZapper ist deaktiviert. Bitte zuerst wieder aktivieren."));
             return;
         }
         if let Some(profile) = profile_id.and_then(|id| self.profile(&id)) {
+            let tenant = tenant.map(|t| t.trim().to_string()).filter(|t| !t.is_empty() && profile.is_sso());
+            let selection = match &tenant {
+                None => None,
+                Some(tenant) => {
+                    let models = self.gateway_models.get(&profile.id).map(Vec::as_slice).unwrap_or_default();
+                    match selection_for_tenant(models, tenant, &profile) {
+                        Some(selection) => Some(selection),
+                        None => {
+                            self.error = Some(l!("Das Gateway meldet keine Modelle für den Tenant „%@“.", tenant));
+                            return;
+                        }
+                    }
+                }
+            };
             let backup = if self.state.global_binding.is_none() { binder.backup_user_settings().ok().flatten() } else { None };
             let previous = self.state.global_binding.clone();
-            if self.apply_global(&profile, previous.as_ref()) {
-                let mut notice =
-                    l!("Standardprofil „%@“ in ~/.claude/settings.json eingetragen. Es gilt für alle Ordner ohne eigene Zuordnung.", profile.name);
+            if self.apply_global_with(&profile, previous.as_ref(), selection) {
+                let mut notice = match &tenant {
+                    Some(tenant) => l!("Standardprofil „%@“ mit Tenant „%@“ in ~/.claude/settings.json eingetragen. Es gilt für alle Ordner ohne eigene Zuordnung.", profile.name, tenant),
+                    None => l!("Standardprofil „%@“ in ~/.claude/settings.json eingetragen. Es gilt für alle Ordner ohne eigene Zuordnung.", profile.name),
+                };
                 if let Some(backup) = backup {
                     notice += &l!(" Sicherung: %@", file_name(&backup));
                 }
@@ -1523,9 +1541,15 @@ impl Model {
         }
     }
 
+    /// Writes the default profile again; its stored tenant choice stays, unless the default moves to another profile.
     fn apply_global(&mut self, profile: &Profile, previous: Option<&WorkspaceBinding>) -> bool {
+        let selection = previous.filter(|p| p.profile_id == profile.id).and_then(|p| self.tenant_selection(profile, p.models.as_ref()));
+        self.apply_global_with(profile, previous, selection)
+    }
+
+    fn apply_global_with(&mut self, profile: &Profile, previous: Option<&WorkspaceBinding>, selection: Option<ModelSelection>) -> bool {
         let Some(binder) = self.binder.clone() else { return false };
-        match binder.apply_global(profile, previous) {
+        match binder.apply_global(profile, previous, selection.as_ref()) {
             Ok(result) => {
                 self.state.global_binding = Some(result.binding);
                 self.persist();
@@ -1874,6 +1898,7 @@ impl Model {
             subscription: self.subscription.clone().filter(|_| self.has_subscription_profile()),
             office: self.office_view(),
             global_profile_id: self.state.global_binding.as_ref().map(|g| g.profile_id.clone()),
+            global_tenant: self.state.global_binding.as_ref().and_then(|g| g.models.as_ref()).map(|s| s.tenant.clone()),
             global_health: self.global_health.as_ref().map(HealthView::from),
             global_findings: self.global_findings.clone(),
             user_settings_exists: Path::new(&user_settings_path).exists(),
@@ -1963,6 +1988,8 @@ pub struct View {
     subscription: Option<subscription::Status>,
     office: OfficeView,
     global_profile_id: Option<String>,
+    /// Tenant whose models the default profile uses; None = the profile's own models.
+    global_tenant: Option<String>,
     global_health: Option<HealthView>,
     global_findings: Vec<Finding>,
     user_settings_path: String,
@@ -2306,6 +2333,38 @@ mod tests {
         let chosen = model.state.bindings.iter().find(|b| b.id == sso_project.id).unwrap().models.clone();
         assert_eq!(chosen.map(|m| m.tenant), Some("bedrock".to_string()));
         assert!(std::fs::read_to_string(sso_folder.join(".claude/settings.local.json")).unwrap().contains("bedrock/claude-sonnet-5-5"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_default_profile_takes_a_tenant_and_keeps_it_when_written_again() {
+        let root = std::env::temp_dir().join(format!("kz-global-tenant-{}", new_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut model = model_with_binder(&root);
+        let sso = sso_profile("Company");
+        assert!(model.save_profile(sso.clone(), None));
+        model.gateway_models.insert(sso.id.clone(), ["team-a/claude-sonnet-5-5", "team-b/claude-sonnet-5-5"].map(String::from).to_vec());
+        let user_settings = || std::fs::read_to_string(root.join("user-settings.json")).unwrap();
+        model.error = None; // the test binary has no helper next to it
+
+        model.set_global_profile(Some(sso.id.clone()), Some("team-b".into()));
+        assert!(model.error.is_none(), "{:?}", model.error);
+        assert!(user_settings().contains("team-b/claude-sonnet-5-5"));
+        assert_eq!(model.view().global_tenant.as_deref(), Some("team-b"));
+
+        // Written again (e.g. after "Repair"): the tenant stays.
+        model.repair_user_settings();
+        assert!(user_settings().contains("team-b/claude-sonnet-5-5"));
+
+        // A tenant the gateway does not list is refused and changes nothing.
+        model.set_global_profile(Some(sso.id.clone()), Some("team-x".into()));
+        assert!(model.error.take().is_some());
+        assert_eq!(model.view().global_tenant.as_deref(), Some("team-b"));
+
+        // Back to the profile's own models.
+        model.set_global_profile(Some(sso.id.clone()), None);
+        assert!(!user_settings().contains("team-b/"));
+        assert_eq!(model.view().global_tenant, None);
         let _ = std::fs::remove_dir_all(&root);
     }
 
